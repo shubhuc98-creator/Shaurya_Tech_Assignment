@@ -4,6 +4,10 @@ namespace OrderManagement.Models;
 
 public sealed class CreateOrderRequest
 {
+    [Required]
+    [StringLength(20, MinimumLength = 1)]
+    public string OrderCode { get; init; } = string.Empty;
+
     public DateTime? OrderDate { get; init; }
 
     [StringLength(500)]

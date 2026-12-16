@@ -60,6 +60,12 @@ public sealed class OrderRepository(string connectionString)
         CreateOrderRequest request,
         CancellationToken cancellationToken)
     {
+        var orderCode = request.OrderCode.Trim();
+        if (string.IsNullOrWhiteSpace(orderCode))
+        {
+            throw new InvalidOrderException("Order code is required.");
+        }
+
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
@@ -98,32 +104,40 @@ public sealed class OrderRepository(string connectionString)
 
         const string insertOrderSql = """
             INSERT INTO dbo.TrnOrder
-                (OrderDate, SubTotal, TotalDiscount, GrandTotal, Remark, BillingAddress, ShippingAddress)
+                (OrderCode, OrderDate, SubTotal, TotalDiscount, GrandTotal, Remark, BillingAddress, ShippingAddress)
             OUTPUT INSERTED.Id, INSERTED.OrderCode
             VALUES
-                (@OrderDate, @SubTotal, @TotalDiscount, @GrandTotal, @Remark, @BillingAddress, @ShippingAddress);
+                (@OrderCode, @OrderDate, @SubTotal, @TotalDiscount, @GrandTotal, @Remark, @BillingAddress, @ShippingAddress);
             """;
 
         int orderId;
-        string orderCode;
-        await using (var command = new SqlCommand(insertOrderSql, connection, transaction))
+        string savedOrderCode;
+        try
         {
-            command.Parameters.Add("@OrderDate", SqlDbType.DateTime2).Value = orderDate;
-            AddDecimalParameter(command, "@SubTotal", subTotal);
-            AddDecimalParameter(command, "@TotalDiscount", totalDiscount);
-            AddDecimalParameter(command, "@GrandTotal", grandTotal);
-            command.Parameters.Add("@Remark", SqlDbType.NVarChar, 500).Value =
-                (object?)request.Remark ?? DBNull.Value;
-            command.Parameters.Add("@BillingAddress", SqlDbType.NVarChar, 500).Value = request.BillingAddress.Trim();
-            command.Parameters.Add("@ShippingAddress", SqlDbType.NVarChar, 500).Value = request.ShippingAddress.Trim();
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
+            await using (var command = new SqlCommand(insertOrderSql, connection, transaction))
             {
-                throw new InvalidOperationException("The database did not return the saved order.");
-            }
+                command.Parameters.Add("@OrderCode", SqlDbType.NVarChar, 20).Value = orderCode;
+                command.Parameters.Add("@OrderDate", SqlDbType.DateTime2).Value = orderDate;
+                AddDecimalParameter(command, "@SubTotal", subTotal);
+                AddDecimalParameter(command, "@TotalDiscount", totalDiscount);
+                AddDecimalParameter(command, "@GrandTotal", grandTotal);
+                command.Parameters.Add("@Remark", SqlDbType.NVarChar, 500).Value =
+                    (object?)request.Remark ?? DBNull.Value;
+                command.Parameters.Add("@BillingAddress", SqlDbType.NVarChar, 500).Value = request.BillingAddress.Trim();
+                command.Parameters.Add("@ShippingAddress", SqlDbType.NVarChar, 500).Value = request.ShippingAddress.Trim();
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    throw new InvalidOperationException("The database did not return the saved order.");
+                }
 
-            orderId = reader.GetInt32(0);
-            orderCode = reader.GetString(1);
+                orderId = reader.GetInt32(0);
+                savedOrderCode = reader.GetString(1);
+            }
+        }
+        catch (SqlException exception) when (exception.Number is 2601 or 2627)
+        {
+            throw new InvalidOrderException($"Order code '{orderCode}' already exists.");
         }
 
         const string insertLineSql = """
@@ -151,7 +165,7 @@ public sealed class OrderRepository(string connectionString)
         await transaction.CommitAsync(cancellationToken);
 
         return new OrderResponse(
-            orderCode,
+            savedOrderCode,
             orderDate,
             subTotal,
             totalDiscount,

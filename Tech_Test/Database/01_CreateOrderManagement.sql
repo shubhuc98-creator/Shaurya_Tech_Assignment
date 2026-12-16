@@ -44,20 +44,12 @@ BEGIN
 END;
 GO
 
-IF OBJECT_ID(N'dbo.OrderCodeSequence', N'SO') IS NOT NULL
-    DROP SEQUENCE dbo.OrderCodeSequence;
-GO
-
 IF OBJECT_ID(N'dbo.TrnOrder', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.TrnOrder
     (
         Id int IDENTITY(1, 1) NOT NULL CONSTRAINT PK_TrnOrder PRIMARY KEY,
-        OrderCode AS CONVERT(nvarchar(20),
-            N'SH' + CASE
-                WHEN Id < 1000000 THEN RIGHT(N'000000' + CONVERT(nvarchar(10), Id), 6)
-                ELSE CONVERT(nvarchar(10), Id)
-            END) PERSISTED,
+        OrderCode nvarchar(20) NOT NULL,
         OrderDate datetime2(7) NOT NULL,
         SubTotal decimal(18, 2) NOT NULL,
         TotalDiscount decimal(18, 2) NOT NULL,
@@ -72,44 +64,36 @@ BEGIN
 END;
 GO
 
-IF ISNULL(COLUMNPROPERTY(OBJECT_ID(N'dbo.TrnOrder'), N'OrderCode', 'IsComputed'), 0) <> 1
+IF ISNULL(COLUMNPROPERTY(OBJECT_ID(N'dbo.TrnOrder'), N'OrderCode', 'IsComputed'), 0) = 1
 BEGIN
-    IF COL_LENGTH(N'dbo.TrnOrder', N'OrderCode') IS NOT NULL
-       AND EXISTS
-       (
-           SELECT 1
-           FROM dbo.TrnOrder
-           WHERE ISNULL(OrderCode, N'') <> CONVERT(nvarchar(20),
-               N'SH' + CASE
-                   WHEN Id < 1000000 THEN RIGHT(N'000000' + CONVERT(nvarchar(10), Id), 6)
-                   ELSE CONVERT(nvarchar(10), Id)
-               END)
-       )
+    IF EXISTS
+    (
+        SELECT 1
+        FROM sys.key_constraints
+        WHERE parent_object_id = OBJECT_ID(N'dbo.TrnOrder')
+          AND name = N'UQ_TrnOrder_OrderCode'
+    )
     BEGIN
-        RAISERROR(N'Existing order codes differ from identity-based codes; migrate them before rerunning this script.', 16, 1);
-        RETURN;
+        ALTER TABLE dbo.TrnOrder DROP CONSTRAINT UQ_TrnOrder_OrderCode;
     END;
 
-    IF COL_LENGTH(N'dbo.TrnOrder', N'OrderCode') IS NOT NULL
-    BEGIN
-        IF EXISTS
-        (
-            SELECT 1
-            FROM sys.key_constraints
-            WHERE parent_object_id = OBJECT_ID(N'dbo.TrnOrder')
-              AND name = N'UQ_TrnOrder_OrderCode'
-        )
-            ALTER TABLE dbo.TrnOrder DROP CONSTRAINT UQ_TrnOrder_OrderCode;
-
-        ALTER TABLE dbo.TrnOrder DROP COLUMN OrderCode;
-    END;
-
-    ALTER TABLE dbo.TrnOrder
-    ADD OrderCode AS CONVERT(nvarchar(20),
-        N'SH' + CASE
-            WHEN Id < 1000000 THEN RIGHT(N'000000' + CONVERT(nvarchar(10), Id), 6)
-            ELSE CONVERT(nvarchar(10), Id)
-        END) PERSISTED;
+    ALTER TABLE dbo.TrnOrder ADD OrderCodeManual nvarchar(20) NULL;
+    EXEC sys.sp_executesql N'UPDATE dbo.TrnOrder SET OrderCodeManual = OrderCode;';
+    ALTER TABLE dbo.TrnOrder DROP COLUMN OrderCode;
+    EXEC sys.sp_rename N'dbo.TrnOrder.OrderCodeManual', N'OrderCode', N'COLUMN';
+    EXEC sys.sp_executesql N'ALTER TABLE dbo.TrnOrder ALTER COLUMN OrderCode nvarchar(20) NOT NULL;';
+END
+ELSE IF COL_LENGTH(N'dbo.TrnOrder', N'OrderCode') IS NULL
+BEGIN
+    ALTER TABLE dbo.TrnOrder ADD OrderCode nvarchar(20) NULL;
+    EXEC sys.sp_executesql N'
+        UPDATE dbo.TrnOrder
+        SET OrderCode = CONVERT(nvarchar(20),
+            N''SH'' + CASE
+                WHEN Id < 1000000 THEN RIGHT(N''000000'' + CONVERT(nvarchar(10), Id), 6)
+                ELSE CONVERT(nvarchar(10), Id)
+            END);';
+    EXEC sys.sp_executesql N'ALTER TABLE dbo.TrnOrder ALTER COLUMN OrderCode nvarchar(20) NOT NULL;';
 END;
 
 IF NOT EXISTS
